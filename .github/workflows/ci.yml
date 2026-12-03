@@ -88,7 +88,7 @@ jobs:
 
   # 4ジョブのいずれかが失敗したときだけ Slack に1通まとめて通知する
   notify-failure:
-    # needs: 指定した4つのジョブがすべて完了するまで待ってからこのジョブを実行する
+    # needs: ①指定した4つのジョブの完了を待ち、②その結果一覧を needs というシステム変数に自動で格納する
     needs: [typecheck, lint, format, test]
     # if: 4つのうち1つ以上が失敗（failure）し、かつキャンセルされていない（!cancelled）場合のみ実行する
     if: ${{ failure() && !cancelled() }}

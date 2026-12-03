@@ -21,6 +21,9 @@ jobs:
         #   そのまま実行されてしまう（コマンドインジェクション）ため、環境変数経由で安全に渡す
         env:
           # 呼び出し元が secrets: inherit を指定しているため、このファイル内で直接 secrets を参照できる
+          # ※ GitHub Actions の Reusable Workflow は外部リポジトリも呼び出せる設計のため、
+          #    悪意ある外部ワークフローへの Secret 漏洩を防ぐ目的（最小権限の原則）でデフォルトでは Secrets が渡されない。
+          #    今回は同一リポジトリ内の自前ファイル（中身を制御・把握済み）を呼び出しているため、inherit を許可している。
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           NEEDS_JSON: ${{ inputs.needs-json }}
           ACTOR: ${{ github.actor }}

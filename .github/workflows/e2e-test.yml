@@ -42,6 +42,7 @@ jobs:
   # E2E テストが失敗したときだけ Slack に通知する
   notify-failure:
     # needs: e2e ジョブが完了するまで待ってからこのジョブを実行する
+    # needs: ①指定したジョブの完了を待ち、②その結果一覧を needs というシステム変数に自動で格納する
     needs: [e2e]
     # if: e2e ジョブが失敗（failure）し、かつキャンセルされていない（!cancelled）場合のみ実行する
     if: ${{ failure() && !cancelled() }}

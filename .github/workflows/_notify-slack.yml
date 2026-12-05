@@ -26,6 +26,7 @@ jobs:
           #    今回は同一リポジトリ内の自前ファイル（中身を制御・把握済み）を呼び出しているため、inherit を許可している。
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           # GitHub CLI (gh api) が実行時に自動で読み取る認証トークン（環境変数として裏側で使用される）
+          # gh api コマンド実行時、GH_TOKEN 環境変数が認証情報として自動的に利用される
           GH_TOKEN: ${{ github.token }}
           NEEDS_JSON: ${{ inputs.needs-json }}
           ACTOR: ${{ github.actor }}
@@ -33,8 +34,10 @@ jobs:
           # ブランチ名の取得
           # - github.head_ref: pull_request トリガー時の PR 元ブランチ名（PR 時は ref_name が仮の名前になるため最優先）
           # - github.ref_name: main マージ時などの push トリガー時のブランチ名・タグ名
-          # ※ deployment_status トリガー時はどちらも空になるため、下の DEPLOYMENT_SHA から API で補完する
-          BRANCH: ${{ github.head_ref || github.ref_name }}
+          # ※ deployment_status トリガー時はどちらも通常のブランチ名として使えないため、下の DEPLOYMENT_SHA から API で補完する
+          HEAD_REF: ${{ github.head_ref }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
           # deployment_status トリガー（e2e-test.yml 等）時のみ値が入るデプロイ対象のコミット SHA
           DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -55,24 +58,52 @@ jobs:
           # 2. 前ジョブの結果一覧（JSON）から、失敗（result == "failure"）したジョブ名だけを抽出してカンマ区切りにする
           FAILED_JOBS=$(printf '%s' "$NEEDS_JSON" | jq -r 'to_entries | map(select(.value.result == "failure") | .key) | join(", ")')
 
-          # 2.5. deployment_status トリガー（DEPLOYMENT_SHA がある）かつ PR 情報が空の場合、
-          #      コミット SHA に紐づく PR 情報を GitHub API で取得し、通常の PR 通知と同じ見た目に揃える
-          if [ -z "$PR_NUMBER" ] && [ -n "$DEPLOYMENT_SHA" ]; then
-            # コミット SHA に紐づく PR 一覧の先頭 1 件を JSON で取得する（API 失敗時も通知自体は止めないよう || true）
-            PR_JSON=$(gh api "repos/${REPO}/commits/${DEPLOYMENT_SHA}/pulls" --jq '.[0] // empty' 2>/dev/null || true)
-            if [ -n "$PR_JSON" ]; then
-              PR_NUMBER=$(printf '%s' "$PR_JSON" | jq -r '.number // empty')
-              PR_TITLE=$(printf '%s' "$PR_JSON" | jq -r '.title // empty')
-              PR_URL=$(printf '%s' "$PR_JSON" | jq -r '.html_url // empty')
-              BRANCH=$(printf '%s' "$PR_JSON" | jq -r '.head.ref // empty')
-            elif [ -z "$BRANCH" ]; then
-              # PR に紐づかないデプロイだった場合は、短縮コミット SHA をフォールバックとして表示する
-              BRANCH="${DEPLOYMENT_SHA:0:7}"
-            fi
-          fi
+          # 2.5. deployment_status トリガーの場合、デプロイ対象のコミット SHA に紐づく PR 情報を GitHub API で取得し、通常の PR 通知と同じ見た目に揃える
+          #      イベントの種類は PR_NUMBER の有無から推測せず、EVENT_NAME で明示的に判定する
+          case "$EVENT_NAME" in
+            pull_request)
+              # pull_request トリガー：GitHub Actions から渡される PR 情報と PR 元ブランチ名を使用する
+              BRANCH="$HEAD_REF"
+              ;;
+
+            push|workflow_dispatch)
+              # push・手動実行：GitHub Actions から渡されるブランチ名を使用する
+              BRANCH="$REF_NAME"
+              ;;
+
+            deployment_status)
+              # deployment_status トリガー：デプロイ対象のコミット SHA から PR 情報を取得する
+              if [ -n "$DEPLOYMENT_SHA" ]; then
+                # コミット SHA に紐づく PR 一覧の先頭 1 件を JSON で取得する（API 失敗時も通知自体は止めないよう || true）
+                # GH_TOKEN は gh api が環境変数として自動的に読み取り、API 認証に使用する
+                PR_JSON=$(gh api "repos/${REPO}/commits/${DEPLOYMENT_SHA}/pulls" --jq '.[0] // empty' 2>/dev/null || true)
+
+                if [ -n "$PR_JSON" ]; then
+                  PR_NUMBER=$(printf '%s' "$PR_JSON" | jq -r '.number // empty')
+                  PR_TITLE=$(printf '%s' "$PR_JSON" | jq -r '.title // empty')
+                  PR_URL=$(printf '%s' "$PR_JSON" | jq -r '.html_url // empty')
+                  BRANCH=$(printf '%s' "$PR_JSON" | jq -r '.head.ref // empty')
+                fi
+
+                # PR に紐づかないデプロイだった場合は、短縮コミット SHA をフォールバックとして表示する
+                # ブランチ名を取得できなかった場合も同様に短縮コミット SHA を表示する
+                if [ -z "$BRANCH" ]; then
+                  BRANCH="${DEPLOYMENT_SHA:0:7}"
+                fi
+              else
+                # デプロイ対象の SHA が取得できない場合は、不明として表示する
+                BRANCH="不明"
+              fi
+              ;;
+
+            *)
+              # 想定外のイベントでは、取得できるブランチ名を使用する
+              BRANCH="${REF_NAME:-不明}"
+              ;;
+          esac
 
           # 3. 通知メッセージの「対象（PR またはブランチ）」の行（TARGET_LINE）を組み立てる
-          #    -n は「文字列が空でなければ true」。PR 実行なら PR リンク、main push 等ならブランチ名にする
+          #    -n は「文字列が空でなければ true」。PR 情報が取得できていれば PR リンク、そうでなければブランチ名にする
           #    ※ <URL|表示文字> は Slack 独自のリンク記法
           if [ -n "$PR_NUMBER" ]; then
             TARGET_LINE="• PR: <${PR_URL}|#${PR_NUMBER} ${PR_TITLE}> (\`${BRANCH}\`)"

@@ -25,20 +25,18 @@ jobs:
           #    悪意ある外部ワークフローへの Secret 漏洩を防ぐ目的（最小権限の原則）でデフォルトでは Secrets が渡されない。
           #    今回は同一リポジトリ内の自前ファイル（中身を制御・把握済み）を呼び出しているため、inherit を許可している。
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          # gh api コマンドでリポジトリの PR 情報を取得するための認証トークン（GitHub Actions が自動発行するトークン）
+          # GitHub CLI (gh api) が実行時に自動で読み取る認証トークン（環境変数として裏側で使用される）
           GH_TOKEN: ${{ github.token }}
           NEEDS_JSON: ${{ inputs.needs-json }}
           ACTOR: ${{ github.actor }}
           REPO: ${{ github.repository }}
-          # ブランチ名の取得（イベント種別によって値が入る変数が異なるため、3段階でフォールバックする）
-          # 1. github.head_ref:
-          #    pull_request トリガー時の PR 元ブランチ名。PR 時は ref_name が "123/merge" のような仮の名前になるため最優先で使う。
-          # 2. github.ref_name:
-          #    main マージ時などの push トリガー時のブランチ名・タグ名。push 時は PR イベントではないため head_ref が空になり、こちらが使われる。
-          # 3. github.event.deployment.ref:
-          #    deployment_status トリガー（e2e-test.yml 等）時のデプロイ対象ブランチ名。
-          #    deployment_status では head_ref も ref_name も両方空になるため、これがないとブランチ名が空欄になってしまう。
-          BRANCH: ${{ github.head_ref || github.ref_name || github.event.deployment.ref }}
+          # ブランチ名の取得
+          # - github.head_ref: pull_request トリガー時の PR 元ブランチ名（PR 時は ref_name が仮の名前になるため最優先）
+          # - github.ref_name: main マージ時などの push トリガー時のブランチ名・タグ名
+          # ※ deployment_status トリガー時はどちらも空になるため、下の DEPLOYMENT_SHA から API で補完する
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          # deployment_status トリガー（e2e-test.yml 等）時のみ値が入るデプロイ対象のコミット SHA
+          DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_URL: ${{ github.event.pull_request.html_url }}
@@ -57,20 +55,19 @@ jobs:
           # 2. 前ジョブの結果一覧（JSON）から、失敗（result == "failure"）したジョブ名だけを抽出してカンマ区切りにする
           FAILED_JOBS=$(printf '%s' "$NEEDS_JSON" | jq -r 'to_entries | map(select(.value.result == "failure") | .key) | join(", ")')
 
-          # 2.5. Vercel の deployment_status トリガー（e2e-test.yml 等）では PR 情報が渡されず、
-          #      BRANCH にもブランチ名ではなく 40 桁のコミット SHA（例: 8c67478...）が入る仕様になっている。
-          #      そのままでは「ブランチ: `8c67478...`」と味気ない通知になるため、
-          #      PR 番号が空かつ BRANCH が 40 桁の 16 進数（コミット SHA）のときだけ GitHub API を叩き、
-          #      そのコミットに紐づく PR 情報（番号・タイトル・URL・元ブランチ名）を補完して、
-          #      通常の PR CI 失敗通知と同じ見た目（• PR: <#番号 タイトル> (`ブランチ名`)）に揃える。
-          if [ -z "$PR_NUMBER" ] && printf '%s' "$BRANCH" | grep -Eq '^[0-9a-f]{40}$'; then
+          # 2.5. deployment_status トリガー（DEPLOYMENT_SHA がある）かつ PR 情報が空の場合、
+          #      コミット SHA に紐づく PR 情報を GitHub API で取得し、通常の PR 通知と同じ見た目に揃える
+          if [ -z "$PR_NUMBER" ] && [ -n "$DEPLOYMENT_SHA" ]; then
             # コミット SHA に紐づく PR 一覧の先頭 1 件を JSON で取得する（API 失敗時も通知自体は止めないよう || true）
-            PR_JSON=$(gh api "repos/${REPO}/commits/${BRANCH}/pulls" --jq '.[0] // empty' 2>/dev/null || true)
+            PR_JSON=$(gh api "repos/${REPO}/commits/${DEPLOYMENT_SHA}/pulls" --jq '.[0] // empty' 2>/dev/null || true)
             if [ -n "$PR_JSON" ]; then
               PR_NUMBER=$(printf '%s' "$PR_JSON" | jq -r '.number // empty')
               PR_TITLE=$(printf '%s' "$PR_JSON" | jq -r '.title // empty')
               PR_URL=$(printf '%s' "$PR_JSON" | jq -r '.html_url // empty')
               BRANCH=$(printf '%s' "$PR_JSON" | jq -r '.head.ref // empty')
+            elif [ -z "$BRANCH" ]; then
+              # PR に紐づかないデプロイだった場合は、短縮コミット SHA をフォールバックとして表示する
+              BRANCH="${DEPLOYMENT_SHA:0:7}"
             fi
           fi
 

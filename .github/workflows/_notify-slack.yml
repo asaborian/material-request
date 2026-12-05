@@ -28,10 +28,14 @@ jobs:
           NEEDS_JSON: ${{ inputs.needs-json }}
           ACTOR: ${{ github.actor }}
           REPO: ${{ github.repository }}
-          # ブランチ名の取得（トリガー種別によって値が入る変数が異なるため順にフォールバック）
-          # - github.head_ref: PR トリガー時の元ブランチ名（PR 時は ref_name が仮の名前になるため最優先）
-          # - github.ref_name: push 等の通常トリガー時のブランチ名・タグ名
-          # - github.event.deployment.ref: deployment_status トリガー（e2e-test.yml 等）時のデプロイ対象ブランチ名
+          # ブランチ名の取得（イベント種別によって値が入る変数が異なるため、3段階でフォールバックする）
+          # 1. github.head_ref:
+          #    pull_request トリガー時の PR 元ブランチ名。PR 時は ref_name が "123/merge" のような仮の名前になるため最優先で使う。
+          # 2. github.ref_name:
+          #    main マージ時などの push トリガー時のブランチ名・タグ名。push 時は PR イベントではないため head_ref が空になり、こちらが使われる。
+          # 3. github.event.deployment.ref:
+          #    deployment_status トリガー（e2e-test.yml 等）時のデプロイ対象ブランチ名。
+          #    deployment_status では head_ref も ref_name も両方空になるため、これがないとブランチ名が空欄になってしまう。
           BRANCH: ${{ github.head_ref || github.ref_name || github.event.deployment.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}

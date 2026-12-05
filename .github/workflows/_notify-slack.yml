@@ -25,6 +25,8 @@ jobs:
           #    悪意ある外部ワークフローへの Secret 漏洩を防ぐ目的（最小権限の原則）でデフォルトでは Secrets が渡されない。
           #    今回は同一リポジトリ内の自前ファイル（中身を制御・把握済み）を呼び出しているため、inherit を許可している。
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          # gh api コマンドでリポジトリの PR 情報を取得するための認証トークン（GitHub Actions が自動発行するトークン）
+          GH_TOKEN: ${{ github.token }}
           NEEDS_JSON: ${{ inputs.needs-json }}
           ACTOR: ${{ github.actor }}
           REPO: ${{ github.repository }}
@@ -54,6 +56,23 @@ jobs:
 
           # 2. 前ジョブの結果一覧（JSON）から、失敗（result == "failure"）したジョブ名だけを抽出してカンマ区切りにする
           FAILED_JOBS=$(printf '%s' "$NEEDS_JSON" | jq -r 'to_entries | map(select(.value.result == "failure") | .key) | join(", ")')
+
+          # 2.5. Vercel の deployment_status トリガー（e2e-test.yml 等）では PR 情報が渡されず、
+          #      BRANCH にもブランチ名ではなく 40 桁のコミット SHA（例: 8c67478...）が入る仕様になっている。
+          #      そのままでは「ブランチ: `8c67478...`」と味気ない通知になるため、
+          #      PR 番号が空かつ BRANCH が 40 桁の 16 進数（コミット SHA）のときだけ GitHub API を叩き、
+          #      そのコミットに紐づく PR 情報（番号・タイトル・URL・元ブランチ名）を補完して、
+          #      通常の PR CI 失敗通知と同じ見た目（• PR: <#番号 タイトル> (`ブランチ名`)）に揃える。
+          if [ -z "$PR_NUMBER" ] && printf '%s' "$BRANCH" | grep -Eq '^[0-9a-f]{40}$'; then
+            # コミット SHA に紐づく PR 一覧の先頭 1 件を JSON で取得する（API 失敗時も通知自体は止めないよう || true）
+            PR_JSON=$(gh api "repos/${REPO}/commits/${BRANCH}/pulls" --jq '.[0] // empty' 2>/dev/null || true)
+            if [ -n "$PR_JSON" ]; then
+              PR_NUMBER=$(printf '%s' "$PR_JSON" | jq -r '.number // empty')
+              PR_TITLE=$(printf '%s' "$PR_JSON" | jq -r '.title // empty')
+              PR_URL=$(printf '%s' "$PR_JSON" | jq -r '.html_url // empty')
+              BRANCH=$(printf '%s' "$PR_JSON" | jq -r '.head.ref // empty')
+            fi
+          fi
 
           # 3. 通知メッセージの「対象（PR またはブランチ）」の行（TARGET_LINE）を組み立てる
           #    -n は「文字列が空でなければ true」。PR 実行なら PR リンク、main push 等ならブランチ名にする

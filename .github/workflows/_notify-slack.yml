@@ -30,7 +30,7 @@ jobs:
           REPO: ${{ github.repository }}
           # head_ref は PR 元のブランチ名（PR 実行時のみ値が入る）。
           # ref_name はトリガーになったブランチ名やタグ名（PR 時は仮の名前になるため head_ref を優先し、PR 以外は ref_name を使う）
-          BRANCH: ${{ github.head_ref || github.ref_name }}
+          BRANCH: ${{ github.head_ref || github.ref_name || github.event.deployment.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_URL: ${{ github.event.pull_request.html_url }}

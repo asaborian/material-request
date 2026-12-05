@@ -20,31 +20,39 @@ jobs:
         # ※ run: 内に ${{ ... }} を直接書くと、PR タイトル等にコマンドが含まれていた場合に
         #   そのまま実行されてしまう（コマンドインジェクション）ため、環境変数経由で安全に渡す
         env:
+          # --- 共通（イベント種別によらず、すべてのトリガーで使う変数）---
           # 呼び出し元が secrets: inherit を指定しているため、このファイル内で直接 secrets を参照できる
           # ※ GitHub Actions の Reusable Workflow は外部リポジトリも呼び出せる設計のため、
           #    悪意ある外部ワークフローへの Secret 漏洩を防ぐ目的（最小権限の原則）でデフォルトでは Secrets が渡されない。
           #    今回は同一リポジトリ内の自前ファイル（中身を制御・把握済み）を呼び出しているため、inherit を許可している。
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          # GitHub CLI (gh api) が実行時に自動で読み取る認証トークン（環境変数として裏側で使用される）
-          # gh api コマンド実行時、GH_TOKEN 環境変数が認証情報として自動的に利用される
-          GH_TOKEN: ${{ github.token }}
+          # 呼び出し元の前ジョブ結果一覧（toJSON(needs) で渡される JSON 文字列。失敗ジョブ名の抽出に使う）
           NEEDS_JSON: ${{ inputs.needs-json }}
+          # 通知メッセージに表示する実行者
           ACTOR: ${{ github.actor }}
+          # 通知メッセージに表示するリポジトリ名（deployment_status 時は gh api の URL 構築にも使う）
           REPO: ${{ github.repository }}
-          # ブランチ名の取得
-          # - github.head_ref: pull_request トリガー時の PR 元ブランチ名（PR 時は ref_name が仮の名前になるため最優先）
-          # - github.ref_name: main マージ時などの push トリガー時のブランチ名・タグ名
-          # ※ deployment_status トリガー時はどちらも通常のブランチ名として使えないため、下の DEPLOYMENT_SHA から API で補完する
-          HEAD_REF: ${{ github.head_ref }}
-          REF_NAME: ${{ github.ref_name }}
+          # 下の case でトリガーのイベント種別を判定するための鍵
           EVENT_NAME: ${{ github.event_name }}
-          # deployment_status トリガー（e2e-test.yml 等）時のみ値が入るデプロイ対象のコミット SHA
-          DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
+          # 失敗した GitHub Actions 実行ログ画面への URL
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # --- pull_request トリガーで使う変数 ---
+          # github.head_ref: PR 元ブランチ名
+          HEAD_REF: ${{ github.head_ref }}
+          # PR 情報（deployment_status 時は下の DEPLOYMENT_SHA / GH_TOKEN で取得する API 結果で上書きされる）
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-          # 失敗した GitHub Actions 実行ログ画面への URL
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # --- deployment_status トリガーで使う変数 ---
+          # デプロイ対象のコミット SHA
+          # 直接ブランチ名を取得できないため、この SHA から API で PR 情報を取得する
+          DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
+          # GitHub CLI (gh api) が実行時に自動で読み取る認証トークン（環境変数として裏側で使用される）
+          # gh api コマンド実行時、GH_TOKEN 環境変数が認証情報として自動的に利用される
+          GH_TOKEN: ${{ github.token }}
+          # --- push / workflow_dispatch トリガーで使う変数 ---
+          # github.ref_name: ブランチ名
+          REF_NAME: ${{ github.ref_name }}
         # ここから下が仮想マシン（Ubuntu）のターミナルで順番に実行されるコマンド
         run: |
           # 1. Webhook URL が空なら通知をスキップする（Fork 等で Secrets 未登録の場合への安全装置）
@@ -64,11 +72,6 @@ jobs:
             pull_request)
               # pull_request トリガー：GitHub Actions から渡される PR 情報と PR 元ブランチ名を使用する
               BRANCH="$HEAD_REF"
-              ;;
-
-            push|workflow_dispatch)
-              # push・手動実行：GitHub Actions から渡されるブランチ名を使用する
-              BRANCH="$REF_NAME"
               ;;
 
             deployment_status)
@@ -94,6 +97,11 @@ jobs:
                 # デプロイ対象の SHA が取得できない場合は、不明として表示する
                 BRANCH="不明"
               fi
+              ;;
+
+            push|workflow_dispatch)
+              # push・手動実行：GitHub Actions から渡されるブランチ名を使用する
+              BRANCH="$REF_NAME"
               ;;
 
             *)
